@@ -24,7 +24,7 @@
 | `activity.html` | 活动安排 | 同上 |
 | `recipe.html` | 家庭食谱 | **例外**：拆成 `assets/recipe.css` + `assets/recipe.js`，gourmet 编辑风，仅浅色 |
 
-四页**都不需要登录**（2026-11-02 起）。`assets/auth.js` 还在，但只剩一个 `H()` 负责拼请求头，令牌那套全删了。**没有身份区分**——数据库不记录谁改了什么。为什么拿掉、代价是什么、怎么装回去，见第九节。
+四页没有登录（2026-11-02 起），但有**访问密码**（2026-12-11 起）：每台设备输一次，`assets/auth.js` 的 `H()` 在每个请求里带上密码哈希，数据库 RLS 校验。**没有身份区分**——数据库不记录谁改了什么。来龙去脉见第九节。
 
 ---
 
@@ -251,13 +251,15 @@ name → name_zh,  ingredients → ingredients_zh,  steps → steps_zh
 2. 想立刻验证某台设备，网址后面加个随便什么参数绕开缓存：`.../index.html?x=1`。
 3. 想确认线上到底是不是新版：`curl -s <url>?cb=$(date +%s) | grep -c auth.js`。
 
-### ⚠️ 全部数据对公网可读可写（2026-08-03 修好，2026-11-02 按用户要求重新打开）
+### ✅ 全部数据对公网可读可写（2026-08-03 修好，2026-11-02 按用户要求重新打开，2026-12-11 用访问密码再次堵上）
 
 **当初的问题**：仓库是 PUBLIC 的（GitHub Pages 免费版要求如此），四个页面的源码里都写着 Supabase URL 和匿名 key。配上 `for all using(true) with check(true)` 的 RLS 策略，结果是任何人都能读、改、删全部数据——2026-08-02 实测用公开信息读到了 `expenses` 107 条、`shopping_items` 39 条、`activities` 9 条。老密码门只挡 UI 不挡 API。
 
 **2026-08-03 的修法**：换成 Supabase Auth 真登录，RLS 收成 `to authenticated`。
 
 **2026-11-02 又改回去了。** 用户在被明确告知后果之后选择去掉登录（两人自用，嫌每次登录麻烦），于是 RLS 放开给 anon，和上面那段描述的状态基本一致。**所以这不是一个待修的 bug，是一个已知且被接受的取舍**——下一任接手的人别当成疏忽去"修"，先问用户。完整理由和装回去的办法见第九节。
+
+**2026-12-11 用户要了访问密码**，改成 RLS 比对请求头里的密码哈希，见第九节。
 
 **仓库仍然是公开的**，所以那条规矩不变：**不要把任何含个人信息的文件提交进仓库**（`requirement.md` 就是因此被 gitignore 的）。
 
@@ -419,6 +421,7 @@ PY
 # 纯逻辑验证（改了 PURE LOGIC 段就跑）
 node scripts/verify-recipe-logic.js      # assets/recipe.js 的
 node scripts/verify-fx-logic.js          # index.html 的（2026-08-04 加）
+node scripts/verify-gate-logic.js        # assets/auth.js 的密码哈希（2026-12-11 加）
 
 # 共用小函数有没有在页面之间悄悄分化（2026-08-04 加，理由见第十一节）
 python3 scripts/verify-shared-fns.py
@@ -443,7 +446,7 @@ PY
 # 本地预览
 python3 -m http.server 8765      # 然后开 localhost:8765/recipe.html?v=$(date +%s)
 
-# 看数据
+# 看数据（上锁后要加 -H "x-hh-pass: <哈希>"，否则全是空列表；哈希的拿法见第九节）
 K=sb_publishable_al2tSxbN67a8_frUBnEzYg_dmGNU5g5
 B=https://mpvsbeghuueffkjdemcr.supabase.co/rest/v1
 curl -s "$B/recipes?select=id,name_zh,name_en,tags" -H "apikey: $K" -H "Authorization: Bearer $K"
@@ -469,6 +472,7 @@ curl -s "$B/tag_i18n?select=zh,en" -H "apikey: $K" -H "Authorization: Bearer $K"
 
 8. ~~加定时 ping 防止免费档自动暂停~~ ✅ 2026-11-02 完成，见 `.github/workflows/keepalive.yml`
 9. ~~租金改成每月自动记账、取消归档~~ ✅ 2026-11-02 完成，见第十三节
+10. 访问密码：前端 2026-12-11 已写好；数据库两段 SQL 要用户在控制台执行，**是否已上锁以 `pg_policies` 里有没有 `gated` 为准**，见第九节「SQL 和上线顺序」
 
 ### 🟡 待办：开支列表会越来越长
 
@@ -482,99 +486,67 @@ curl -s "$B/tag_i18n?select=zh,en" -H "apikey: $K" -H "Authorization: Bearer $K"
 
 ---
 
-## 九、为什么没有登录（2026-11-02 起）
+## 九、访问密码（2026-12-11 起）
 
 ### 一句话
 
-**四个页面不需要任何密码，打开网址就能用。** 数据库的 RLS 对匿名角色全开，页面只带一个写在源码里的 publishable key。
+**每台设备第一次打开要输一次访问密码，之后不用再输。** 密码由**数据库**校验，不是网页挂个门帘：不带对的密码哈希，读到的是 0 行，写入被拒。
 
-### 这是一个取舍，不是疏忽
+### 来龙去脉
 
-2026-08-03 到 2026-11-02 之间，这里是一道**真门**：网页密码是一个真实 Supabase 账号的密码，登录换回令牌，RLS 写的是 `to authenticated`，没令牌在数据库层面直接拒绝。
+| 时间 | 状态 | 为什么 |
+|---|---|---|
+| 2026-08-03 ～ 11-02 | Supabase Auth 真登录，RLS `to authenticated` | 堵「全部数据对公网可读可写」 |
+| 2026-11-02 ～ 12-11 | 没有登录，RLS 对 anon 全开 | 用户嫌每次登录麻烦，被告知后果后选择拿掉 |
+| 2026-12-11 起 | 访问密码，RLS 调 `public.hh_ok()` 比对请求头 | 用户想要密码，但不想回到「每次登录」 |
 
-2026-11-02 用户要求拿掉，理由是两人自用、嫌每次登录麻烦。**后果在动手前已经明确告知**：
+**为什么不只在网页上加个密码框**：仓库是公开的，publishable key 就写在 `assets/auth.js` 里。只挡页面的话，懂行的人绕开页面直接打 API 就行了。所以密码框只是**输入口**，真正挡人的是 RLS。
 
-> 仓库是 PUBLIC 的，publishable key 就写在 `assets/auth.js` 里，所以任何人拿到网址都能**读、改、删**全部开支/活动/购物/食谱数据。
+**为什么不恢复 Supabase Auth**：那套要维护账号、令牌刷新，Edge Function 也得重新验用户。这套只多一个请求头，`H()` 的调用形状一个字不变。
 
-用户确认后执行。**下一任接手的人：别把这个当 bug 去"修"，先问用户。**
+### 怎么运作
 
-### 代价具体是什么
+1. 页面任何请求都走 `await H()`。`H()` 先等 `gate()`。
+2. `gate()` 只跑一次（所有并发请求共用一个 Promise）：
+   - `localStorage['hh_gate']` 里有哈希 → **立刻放行**，后台调 `rpc/hh_ok` 核对一次。对不上（数据库里改了密码）就清掉、刷新页面、重新弹框；**网络错误不处理**，离线时别把人锁外面。
+   - 没有 → 弹全屏密码框，`H()` 一直等着。输入的密码在浏览器里算 SHA-256，调 `rpc/hh_ok` 验证，对了才存。
+3. `H()` 返回的请求头多一个 `x-hh-pass: <sha256 hex>`。
+4. 数据库：八张表 + storage 的策略都是 `using ((select public.hh_ok()))`。`hh_ok()` 是 `security definer`，读 `request.headers` 里的 `x-hh-pass`，和 `private.gate` 表里那一行比对。
 
-| | 现在 |
-|---|---|
-| 读数据 | 任何人，只要有网址 |
-| 改 / 删数据 | 任何人，只要有网址 |
-| 传 / 删菜谱照片 | 任何人 |
-| AI 翻译 | 任何人，但被 `DAILY_CAP = 20` 挡着，最坏是替你烧掉当天额度，不产生账单 |
-| 列 Storage 目录 | 任何人 |
+几个刻意的选择：
 
-挡在前面的只剩「没人知道这个网址」。所以四个页面的 `<head>` 里都加了：
+- **存和传的都是 SHA-256，不是原文。** 一是请求头只能放 ASCII，中文密码直接放会让 `fetch` 抛错；二是手机里不留密码原文。JS 的 `sha256Hex` 必须和 SQL 的 `encode(sha256(convert_to(pw,'UTF8')),'hex')` 逐字节一致，`scripts/verify-gate-logic.js` 盯着。
+- **`private` schema 不在 PostgREST 暴露列表里**，网页 API 够不着那张表。
+- **`(select public.hh_ok())` 外面那层 select 不能删**：它让 Postgres 每条查询算一次，不是每行算一次。
+- **密码不进仓库。** SQL 文件里是占位符 `'在这里填密码'`，用户在 Supabase SQL Editor 里自己填了跑。会话里也从没见过真密码。
+- **没有限制猜测次数。** 所以密码要长一点（几个词连起来）。
 
-```html
-<meta name="robots" content="noindex, nofollow">
-```
+### 没锁住的东西（已知、已接受）
 
-### ⚠️ 故意没有 robots.txt，这是刻意的
+| | 状态 | 为什么 |
+|---|---|---|
+| 菜谱照片**本身** | 知道完整 URL 就能看 | 桶是 public，`<img src>` 走 `/object/public/...`，不查策略。要锁得改签名 URL，改动大，没做 |
+| 照片**上传 / 删除 / 列目录** | 锁住了 | 走 storage 策略 |
+| AI 翻译 | 任何人能调，`DAILY_CAP = 20` 兜底 | 见下 |
+| `ai_usage` | 照旧没有任何策略 | 只有 Edge Function 用 service role 访问 |
 
-两个理由，都反直觉：
+**AI 翻译为什么不带密码头**：Edge Function 的 CORS 只放行 `authorization, apikey, content-type`（`supabase/functions/kitchen-ai/index.ts`），多带一个 `x-hh-pass` 预检就挂。所以 `callKitchenAI` 把这个头删了再发。想锁它得改函数（CORS 加这个头 + 调 `hh_ok` 校验）并重新部署，那是另一件事。
 
-**一、位置不对，放了也没用。** 这是**项目页**（`tianshuuu.github.io/household-exp/`），仓库里的 `robots.txt` 只会出现在 `/household-exp/robots.txt`，而爬虫**只认域名根目录**那一个。2026-11-02 实测 `https://tianshuuu.github.io/robots.txt` 是 404——用户根本没有 `tianshuuu.github.io` 那个 user page 仓库。要有真的 robots.txt 得专门建一个。
+PostgREST 和 Storage 的 CORS 会原样放行请求的头，2026-12-11 实测过 `x-hh-pass` 能过预检。
 
-**二、就算建了也不该用 `Disallow`。** robots.txt 说的是「别爬」，可爬虫不爬就**永远看不到上面那行 noindex**——结果反而可能靠外部链接把 URL 收进搜索结果，而且因为爬不到页面，想再去掉都没辙。
+### SQL 和上线顺序
 
-**想真正不被收录，正确姿势是「让它爬、但告诉它别收录」**，也就是只用 noindex。以后如果有人想「补上 robots.txt 更保险」，先读这段。
+全部在 `supabase/2026-12-11-password-gate.sql`，分三段：第 1 段建检查函数（不影响使用），第 2 段上锁，最后是回滚。
 
-filmfest 仓库的 `index.html` 里也加了同一行（Vite 会把它带进构建产物，实测 `dist/index.html` 里有）。那边三张表的 RLS 一直是 `using(true)`，同样是全网可读可写。
+⚠️ **顺序**：第 1 段 → 推前端 → 每台设备打开一次、输密码、确认能用 → 第 2 段。反过来的话，还在跑旧 JS 的设备不带请求头，一上锁页面就全空——理由见第五节的缓存窗口那条。
 
-### 代码
+**改密码**：重跑第 1 段里那句 `insert ... on conflict`。各设备下次打开时后台核对失败，自动弹框重输。
 
-`assets/auth.js` 还在，**仍然必须在各页面自己的脚本之前加载**——它定义了 `KEY` 和 `H()`。但里面只剩这些：
-
-| 函数 | 干什么 |
-|---|---|
-| `H()` | **所有** PostgREST / Storage 请求的请求头。async，但不再做任何网络请求 |
-
-`signIn` / `signOut` / `resumeSession` / `refreshTok` / `saveTok` / `loadTok` / `clearTok` / `tokenReq` 全部删除。
-
-**`H()` 保持 async 是刻意的**——四个页面有 30 多处 `await H()`，签名一动就得全改。调用形状一个字都没变：
-
-```js
-fetch(url, { headers: await H() })
-fetch(url, { method: 'POST', headers: { ...await H(), 'Prefer': 'return=representation' } })
-```
-
-**加新的 fetch 时照抄这个形状。** 写成 `headers: H` 是把函数本身当 header 传出去。
-
-### RLS 策略长什么样
-
-八张业务表统一是这一条：
-
-```sql
-create policy open_all on public.<表名> for all using (true) with check (true);
-```
-
-**关键在于没有 `to authenticated`**——不写 `to` 就等于 `to public`，所有角色都匹配，包括没登录的 `anon`。
-
-Storage：
-
-```sql
-create policy "recipe images open" on storage.objects
-  for all
-  using      (bucket_id = 'recipe-images')
-  with check (bucket_id = 'recipe-images');
-```
-
-`ai_usage` **故意没有任何策略**：只有 Edge Function 用 service role 访问，service role 绕过 RLS。放开它等于把 AI 日限额的计数器交给公网改。
-
-执行用的 SQL 存档在 `supabase/2026-11-02-open-rls-to-anon.sql`。
+**出事要立刻恢复**：跑文件末尾的回滚段，回到 11-02 的全开状态，不用动前端（多带一个头不影响全开的策略）。
 
 ### ⚠️ 验证时只看 HTTP 状态码会误判
 
-这条在两个方向上都成立，**调试时最容易栽在这儿**：
-
-**被 RLS 挡住的读取返回 `200` + 空列表 `[]`，不是 401。** 数据库的语义是「把你有权看的行给你」，没权看就是零行，不算错误。只有**写入**才会 401。
-
-所以验证要看**条数**，不是状态码：
+**被 RLS 挡住的读取返回 `200` + 空列表 `[]`，不是 401。** 只有写入才会报错。所以验证看**条数**：
 
 ```bash
 K=sb_publishable_al2tSxbN67a8_frUBnEzYg_dmGNU5g5
@@ -587,18 +559,29 @@ for t in expenses cycles activities shopping_lists shopping_items recipes ingred
 done
 ```
 
-**现在期望看到真实条数**（`expenses` 应该是 107 上下）。如果全是 `0` 或 `*/0`，说明 RLS 还没放开——SQL 那步没跑或没跑成。
+**上锁后不带密码头，期望全是 `0`。** 带上对的头（`-H "x-hh-pass: <哈希>"`）才看得到真实条数（`expenses` 107 上下）。哈希可以在已登录手机的浏览器里看 `localStorage.hh_gate`，或者 `printf '%s' '密码' | shasum -a 256`——**别贴进聊天、别存进仓库**，它就等于密码。
 
-### 想装回去怎么办
+### 不被搜索引擎收录：noindex，故意没有 robots.txt
 
-账号**没有删**，还在 Authentication → Users 里（`home@household.local`），公开注册也仍然关着。所以装回去不用重建账号：
+四个页面的 `<head>` 里都有：
 
-1. 把这次的改动 revert 掉（`git log` 找 2026-11-02 那个 commit）
-2. SQL Editor 里把八张表 + storage 的策略改回 `to authenticated`
-3. Edge Function 把 `verifyUser()` 加回去并重新部署
-4. 控制台 Authentication → Users 重设一个密码（用户自己来，会话里没权限）
+```html
+<meta name="robots" content="noindex, nofollow">
+```
 
-⚠️ **顺序很重要**：先部署前端，确认所有设备都拿到新版，再改数据库策略。反过来做的话，旧页面会立刻读不到数据而且用户没法自救——理由见第五节的缓存窗口那条。
+有了访问密码之后这行仍然留着（爬虫进来只会看到密码框，但没必要让网址出现在搜索结果里）。
+
+**故意没有 robots.txt**，两个理由，都反直觉：
+
+**一、位置不对，放了也没用。** 这是**项目页**（`tianshuuu.github.io/household-exp/`），仓库里的 `robots.txt` 只会出现在 `/household-exp/robots.txt`，而爬虫**只认域名根目录**那一个。2026-11-02 实测 `https://tianshuuu.github.io/robots.txt` 是 404。
+
+**二、就算建了也不该用 `Disallow`。** 爬虫不爬就**永远看不到 noindex**，反而可能靠外部链接把 URL 收进搜索结果。正确姿势是「让它爬、但告诉它别收录」。
+
+filmfest 仓库的 `index.html` 里也加了同一行。那边三张表的 RLS 一直是 `using(true)`，**仍然是全网可读可写**，这次没动。
+
+### 想换回 Supabase Auth 真登录
+
+账号还在 Authentication → Users 里（`home@household.local`），公开注册仍然关着。做法：`git log` 找 2026-11-02 那次去掉登录的 commit 参考旧代码；策略改回 `to authenticated`；Edge Function 加回 `verifyUser()` 重新部署；控制台重设密码（用户自己来）。同样要先前端后数据库。
 
 ---
 

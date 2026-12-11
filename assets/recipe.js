@@ -1179,12 +1179,18 @@ async function addMissingToList(listId) {
 }
 
 // ── 自动翻译 ──
-// 鉴权和数据库请求走同一套令牌：函数拿它去问 /auth/v1/user，验过才干活。
-// （Verify JWT 是关的，原因见 supabase/functions/kitchen-ai/index.ts 顶部注释。）
+// 函数不校验调用者（Verify JWT 是关的，原因见 supabase/functions/kitchen-ai/index.ts
+// 顶部注释），只靠 DAILY_CAP 限次。
 async function callKitchenAI(action, payload) {
+  // 去掉访问密码头：Edge Function 的 CORS 只放行 authorization / apikey /
+  // content-type，多带一个 x-hh-pass 预检就会失败、翻译整体报错。
+  // 函数用 service role 访问数据库，不经过 RLS，所以它本来也不需要这个头。
+  // （所以 AI 翻译没被密码锁住，靠 DAILY_CAP 兜底。见 HANDOFF 第九节。）
+  const headers = await H();
+  delete headers['x-hh-pass'];
   const r = await fetch(FN_URL, {
     method: 'POST',
-    headers: await H(),
+    headers,
     body: JSON.stringify({ action, payload }),
   });
   let j = null;

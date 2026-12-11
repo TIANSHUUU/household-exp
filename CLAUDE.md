@@ -6,7 +6,7 @@
 
 `assets/auth.js` 四个页面共用，**必须在各页面自己的脚本之前加载**（它定义了 `KEY` 和 `H()`）。
 
-**没有登录**（2026-11-02 起，理由见 `docs/HANDOFF.md` 第九节）。`H()` 现在只是拼一个带 publishable key 的请求头，不做网络请求——但它**仍然是 async**，因为四个页面有 30 多处 `await H()`，签名一动就得全改。所以调用形状一个字都没变：
+**没有登录，但有访问密码**（2026-12-11 起，见 `docs/HANDOFF.md` 第九节）。`H()` 会先等密码框通过（每台设备只弹一次），然后在请求头里加 `x-hh-pass: <密码的 SHA-256>`，数据库 RLS 调 `public.hh_ok()` 比对。它是 async，四个页面有 30 多处 `await H()`，调用形状一个字都没变：
 
 ```js
 fetch(url, { headers: await H() })
@@ -15,7 +15,10 @@ fetch(url, { method: 'POST', headers: { ...await H(), 'Prefer': 'return=represen
 
 **加新 fetch 时照抄这个形状。** 写成 `headers: H` 是把函数本身当 header 传出去，请求直接失败。
 
-⚠️ **数据库对公网可读可写是已知且被用户接受的取舍，不是待修的 bug。** 别自作主张"修"回去，先问用户。详见 `docs/HANDOFF.md` 第九节。
+- **新的 Supabase 表要用同一条 `gated` 策略**（`using ((select public.hh_ok()))`），照抄 `supabase/2026-12-11-password-gate.sql`。漏了就是一张对公网全开的表。
+- **发给 Edge Function 的请求要删掉 `x-hh-pass`**（见 `callKitchenAI`）：函数的 CORS 不放行这个头，带上预检就挂。
+- 挡人的是数据库，不是密码框。**真密码和它的哈希都不能进仓库、不能贴进聊天**——哈希就等于密码。
+- 菜谱照片本身（public 桶的 `<img src>`）和 AI 翻译没被锁住，是已知取舍，见 HANDOFF 第九节。
 
 ## 加界面文案要同时加中英两条
 
@@ -50,11 +53,12 @@ fetch(url, { method: 'POST', headers: { ...await H(), 'Prefer': 'return=represen
 - **页面打不开、登录失败、数据像是消失了——先 `dig +short @8.8.8.8 mpvsbeghuueffkjdemcr.supabase.co A`。** NXDOMAIN = 免费档项目被暂停了（7 天不活动就暂停），不是代码问题。2026-11-02 栽过一次，白查了很久。见 `docs/HANDOFF.md` 第十二节。
 - **仓库是公开的**，不要提交任何含个人信息的文件（包括真实邮箱地址）。
 
-## 改完跑这七个检查
+## 改完跑这八个检查
 
 ```bash
 node scripts/verify-recipe-logic.js    # recipe.js 的 PURE LOGIC 段断言
 node scripts/verify-fx-logic.js        # index.html 的 PURE LOGIC 段断言（汇率换算那套）
+node scripts/verify-gate-logic.js      # auth.js 的 PURE LOGIC 段断言（密码哈希必须和 SQL 一致）
 python3 scripts/verify-refs.py         # 有没有「调用了但没定义」的函数（跨文件断裂）
 python3 scripts/verify-shared-fns.py   # 共用小函数在几个页面之间有没有悄悄分化
 node scripts/verify-i18n.js         # 中英词条表 key 有没有对齐（index.html + assets/recipe.js）
