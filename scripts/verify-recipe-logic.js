@@ -141,3 +141,18 @@ assert.deepStrictEqual(
   missingNotInList(['番茄'], null, m3), ['番茄'], '清单为 null 时不应抛错');
 
 console.log('✅ shopping list dedupe OK');
+
+// ── HEIC 识别（2026-12-15）──
+// 电脑上选 iPhone 照片会原样拿到 HEIC，只有 Safari 显示得了。识别出来才能先转 JPG。
+// Chrome 有时给 HEIC 的 type 是空串，所以还要看扩展名。
+assert.strictEqual(isHeic({ type: 'image/heic', name: 'IMG_1.HEIC' }), true,  'image/heic');
+assert.strictEqual(isHeic({ type: 'image/heif', name: 'a.heif' }),     true,  'image/heif');
+assert.strictEqual(isHeic({ type: 'image/heic-sequence', name: 'a' }), true,  'heic-sequence');
+assert.strictEqual(isHeic({ type: '', name: 'IMG_0001.HEIC' }),        true,  'type 为空时看扩展名（大写）');
+assert.strictEqual(isHeic({ type: '', name: 'photo.heif' }),           true,  'type 为空时看扩展名（heif）');
+assert.strictEqual(isHeic({ type: 'image/jpeg', name: 'a.jpg' }),      false, 'jpg 不是');
+assert.strictEqual(isHeic({ type: 'image/png', name: 'heic.png' }),    false, '文件名里含 heic 但扩展名不是');
+assert.strictEqual(isHeic({ type: '', name: '' }),                     false, '什么都没有时不是');
+assert.strictEqual(isHeic({}),                                         false, '缺字段不抛错');
+
+console.log('✅ heic detect OK');

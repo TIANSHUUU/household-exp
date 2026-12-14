@@ -109,6 +109,14 @@ function searchRecipes(q, recipes, aliasMap) {
   }
   return { byName: byName, byIngredient: byIngredient };
 }
+
+// 电脑上选 iPhone 照片会原样拿到 HEIC（手机 Safari 会自动转 JPG，电脑不会），
+// 而只有 Safari 显示得了 HEIC。Chrome 有时给的 type 是空串，所以也看扩展名。
+function isHeic(file) {
+  const type = String((file && file.type) || '').toLowerCase();
+  if (/^image\/hei[cf](-sequence)?$/.test(type)) return true;
+  return /\.hei[cf]$/i.test(String((file && file.name) || ''));
+}
 // ── PURE LOGIC END ──
 
 // ── 工具 ──
@@ -150,7 +158,7 @@ const I18N = {
     fSteps: '步骤', stepsPh: '一行一步',
     stepsHint: '一行一步，保存时按行拆开。空行会被忽略。',
     save: '保存', nameRequired: '菜名不能为空',
-    saveFailed: '保存失败：{0}', uploadFailed: '上传失败：{0}', deleteFailed: '删除失败：{0}',
+    saveFailed: '保存失败：{0}', uploadFailed: '上传失败：{0}', heicUnsupported: '这个浏览器打不开 HEIC 照片。请用 Safari 上传，或先把照片导出成 JPG。', deleteFailed: '删除失败：{0}',
     confirmDelete: '确定删除「{0}」？这一步不可撤销。',
     ideaTitle: '冰箱里有什么',
     ideaEmpty: '在上面输入你手头有的食材，<br>一样一样加进来，下面会算出你现在能做什么。<br><br>盐、油、酱油这类常备调料默认当你有，不用输。',
@@ -197,7 +205,7 @@ const I18N = {
     fSteps: 'Steps', stepsPh: 'One step per line',
     stepsHint: 'One step per line — split on save. Blank lines are ignored.',
     save: 'Save', nameRequired: 'The dish needs a name',
-    saveFailed: 'Could not save: {0}', uploadFailed: 'Upload failed: {0}', deleteFailed: 'Could not delete: {0}',
+    saveFailed: 'Could not save: {0}', uploadFailed: 'Upload failed: {0}', heicUnsupported: "This browser can't open HEIC photos. Upload with Safari, or export the photo as JPG first.", deleteFailed: 'Could not delete: {0}',
     confirmDelete: 'Delete “{0}”? This cannot be undone.',
     ideaTitle: 'What\'s in the fridge',
     ideaEmpty: 'Add what you have on hand, one ingredient at a time.<br>We\'ll work out what you can cook right now.<br><br>Salt, oil, soy sauce and the like are assumed — no need to list them.',
@@ -366,17 +374,37 @@ async function recipeDelete(id) {
 // 卡片图有 loading="lazy"，所以原图带来的流量代价可控。
 const SHRINK_OVER_BYTES = 4 * 1024 * 1024;
 
-// 压到长边 1600px 的 JPEG。只对超大文件用——见上面 SHRINK_OVER_BYTES 的说明。
+// 解码成能画到 canvas 上的东西。先试 createImageBitmap，不行再走 <img>：
+// 有的浏览器 <img> 能解的格式 createImageBitmap 解不了（HEIC 在 Safari 上就可能这样）。
+// 两条都失败就抛——Chrome 碰到 HEIC 就是这种情况。
+async function decodeImage(file) {
+  try { return await createImageBitmap(file); } catch (e) { /* 走 <img> */ }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    return img;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// 压到长边 1600px 的 JPEG。用在两处：超大文件（见上面 SHRINK_OVER_BYTES 的说明），
+// 以及 HEIC 转 JPG（见 uploadImage）。
 async function shrinkImage(file, maxEdge, quality) {
   const cap = maxEdge || 1600, q = quality == null ? 0.85 : quality;
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, cap / Math.max(bitmap.width, bitmap.height));
-  const w = Math.round(bitmap.width * scale), h = Math.round(bitmap.height * scale);
+  const src = await decodeImage(file);
+  const sw = src.naturalWidth || src.width, sh = src.naturalHeight || src.height;
+  const scale = Math.min(1, cap / Math.max(sw, sh));
+  const w = Math.round(sw * scale), h = Math.round(sh * scale);
   const canvas = document.createElement('canvas');
   canvas.width = w; canvas.height = h;
-  canvas.getContext('2d').drawImage(bitmap, 0, 0, w, h);
-  bitmap.close();
-  return await new Promise(res => canvas.toBlob(res, 'image/jpeg', q));
+  canvas.getContext('2d').drawImage(src, 0, 0, w, h);
+  if (src.close) src.close();
+  const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', q));
+  if (!blob) throw new Error('toBlob returned null');
+  return blob;
 }
 
 function randomName(type) {
@@ -385,8 +413,19 @@ function randomName(type) {
 }
 
 // 返回公开可读的 URL。小图原样传（保住 HDR/色彩），大图才压。
+//
+// HEIC 一律先转 JPG（2026-12-15）：原样传上去的话只有 Safari 看得见，
+// 别的浏览器显示成一张破图。转换会丢掉 HDR，但「大家都看得见」更要紧。
+// 只有 Safari 解得开 HEIC；Chrome 解不开，就明确报错让用户换 Safari 或先导出 JPG，
+// 而不是悄悄传一张别人看不了的图上去。
 async function uploadImage(folder, file) {
-  const blob = file.size > SHRINK_OVER_BYTES ? await shrinkImage(file) : file;
+  let blob;
+  if (isHeic(file)) {
+    try { blob = await shrinkImage(file); }
+    catch (e) { console.warn('HEIC 转换失败', e); throw new Error(t('heicUnsupported')); }
+  } else {
+    blob = file.size > SHRINK_OVER_BYTES ? await shrinkImage(file) : file;
+  }
   const path = `recipes/${folder}/${randomName(blob.type)}`;
   const r = await fetch(`${STORAGE}/object/${BUCKET}/${path}`, {
     method: 'POST',

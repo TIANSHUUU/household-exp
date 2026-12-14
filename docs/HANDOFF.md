@@ -292,6 +292,27 @@ name → name_zh,  ingredients → ingredients_zh,  steps → steps_zh
 
 `uploadImage` 现在对 4MB 以内的文件原样上传（不压缩），因为压缩既救不了 HDR，还会丢 ICC profile。
 
+### HEIC 照片上传前一律转 JPG（2026-12-15 起）
+
+**症状**：电脑上传了一张 iPhone 照片，上传成功、食谱里也存了地址，但在 Chrome 里显示成破图。旧照片都正常。
+
+**原因**：那是 HEIC。只有 Safari 显示得了 HEIC，Chrome / Firefox 都不行。
+- **手机上不会出事**：iOS Safari 从相册选图时会自动转成 JPG 再交给网页。
+- **电脑上会**：Mac 的文件选择框把 HEIC 原样交出来。`randomName` 不认识 `image/heic`，还会给它起个 `.jpg` 的名字，更容易误判。
+- `scripts/to-srgb.sh` 只换色彩空间、**不换格式**，HEIC 进去还是 HEIC 出来。
+
+**现在的处理**（`assets/recipe.js` 的 `uploadImage`）：
+- `isHeic(file)` 认出 HEIC（看 type，type 为空时看扩展名；PURE LOGIC 段，有断言）。
+- 认出来就走 `shrinkImage` 转成长边 1600 的 JPG 再传。会丢 HDR，但「大家都看得见」更要紧。
+- `decodeImage` 先试 `createImageBitmap`，不行再走 `<img>.decode()`。
+- **两条都解不开就报错**：提示「请用 Safari 上传，或先导出成 JPG」，而不是悄悄传一张别人看不了的图。
+
+2026-12-15 在 Chrome 156 实测：JPG 正常转换；HEIC 两条解码路径都失败，走报错分支。**Safari 上的转换路径要用户实测**（会话里驱动不了 Safari）。
+
+**为什么不引 heic2any 之类的库让 Chrome 也能转**：要多加载约 1MB 的外部文件，就为了一个「换 Safari 就能解决」的场景，不值。
+
+**历史遗留**：2026-12-15 之前从电脑传的 HEIC 还是 HEIC，在非 Safari 浏览器里仍是破图。要修只能重新上传。
+
 ---
 
 ## 五点五、工作区里那些不进版本库的文件
