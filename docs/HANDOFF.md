@@ -307,7 +307,7 @@ name → name_zh,  ingredients → ingredients_zh,  steps → steps_zh
 - `decodeImage` 先试 `createImageBitmap`，不行再走 `<img>.decode()`。
 - **两条都解不开就报错**：提示「请用 Safari 上传，或先导出成 JPG」，而不是悄悄传一张别人看不了的图。
 
-2026-12-15 在 Chrome 156 实测：JPG 正常转换；HEIC 两条解码路径都失败，走报错分支。**Safari 上的转换路径要用户实测**（会话里驱动不了 Safari）。
+2026-12-15 在 Chrome 156 实测：JPG 正常转换；HEIC 两条解码路径都失败，走报错分支。用户本人在 Chrome 里也确认过会弹提示，认可这个行为。**Safari 上的转换路径从没实测过**：会话里驱动不了 Safari，用户平时也不用 Safari。所以别把「Safari 能转」当成已验证的事；哪天有人说 Safari 传 HEIC 出问题，先查 `decodeImage`。
 
 **为什么不引 heic2any 之类的库让 Chrome 也能转**：要多加载约 1MB 的外部文件，就为了一个「换 Safari 就能解决」的场景，不值。
 
